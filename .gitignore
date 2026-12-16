@@ -1,0 +1,7 @@
+# Secrets & temporary AWS/Kube files
+*.env
+*.pem
+*.key
+kubeconfig*
+*policy*.json
+.DS_Store

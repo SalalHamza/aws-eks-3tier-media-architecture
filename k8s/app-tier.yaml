@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-app-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: media-app-backend
+  template:
+    metadata:
+      labels:
+        app: media-app-backend
+    spec:
+      nodeSelector:
+        tier: app
+      containers:
+        - name: app-backend
+          image: python:3.12-slim
+          command: ["python3", "-c"]
+          args:
+            - |
+              import http.server, socketserver, os, json
+              class Handler(http.server.BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.end_headers()
+                      payload = {
+                          "tier": "app-tier",
+                          "pod": os.environ.get("HOSTNAME"),
+                          "rds_host": os.environ.get("RDS_HOST"),
+                          "valkey_host": os.environ.get("VALKEY_HOST"),
+                          "s3_bucket": os.environ.get("S3_BUCKET"),
+                          "efs_mounted": os.path.ismount("/mnt/media")
+                      }
+                      self.wfile.write(json.dumps(payload).encode())
+              socketserver.TCPServer(("", 8080), Handler).serve_forever()
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-secrets
+          volumeMounts:
+            - name: efs-storage
+              mountPath: /mnt/media
+      volumes:
+        - name: efs-storage
+          persistentVolumeClaim:
+            claimName: efs-media-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: media-app-svc
+spec:
+  type: NodePort
+  selector:
+    app: media-app-backend
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: internal-app-alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/subnets: app-az1,app-az2
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: media-app-svc
+                port:
+                  number: 80

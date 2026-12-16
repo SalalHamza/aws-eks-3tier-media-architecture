@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-nginx-config
+data:
+  default.conf: |
+    server {
+        listen 80;
+        server_name _;
+
+        location / {
+            default_type text/html;
+            return 200 '<!DOCTYPE html><html><head><title>Media Platform - Sydney</title></head><body style="font-family:sans-serif;max-width:720px;margin:40px auto;"><h1>www.media.example.com (ap-southeast-2)</h1><p><strong>Web Tier:</strong> Served from EKS Web Node (tier=web) behind External ALB</p><p><strong>App Tier API:</strong> <a href="/api/">Test /api/ via Internal ALB</a></p><pre id="out">Loading backend status...</pre><script>fetch("/api/").then(r=>r.json()).then(d=>document.getElementById("out").textContent=JSON.stringify(d,null,2)).catch(e=>document.getElementById("out").textContent=e);</script></body></html>';
+        }
+
+        location /api/ {
+            proxy_pass http://internal-k8s-default-internal-6f58d687cd-1529683196.ap-southeast-2.elb.amazonaws.com/;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-web-frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: media-web-frontend
+  template:
+    metadata:
+      labels:
+        app: media-web-frontend
+    spec:
+      nodeSelector:
+        tier: web
+      containers:
+        - name: web-frontend
+          image: nginx:alpine
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: web-nginx-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: media-web-svc
+spec:
+  type: NodePort
+  selector:
+    app: media-web-frontend
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: external-web-alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/subnets: public-az1,public-az2
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: media-web-svc
+                port:
+                  number: 80
